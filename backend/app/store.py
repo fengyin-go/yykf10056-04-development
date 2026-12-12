@@ -32,16 +32,34 @@ class Store:
 
     @contextmanager
     def edit(self, module):
+        if self.active.get() is not None:
+            # 已经在一次跨模块事务里：复用外层快照，避免同进程内嵌套写锁。
+            yield
+            return
+        with self.edit_many(module):
+            yield
+
+    @contextmanager
+    def edit_many(self, *modules):
+        """Atomically edit several modules in one SQLite write transaction.
+
+        A fertilize confirmation touches the fertilize row, the handover row and
+        the successor credential.  They must commit together, otherwise the two
+        shifts could both observe an ownership gap and two qualifications would
+        be handed out.
+        """
+        unique = list(dict.fromkeys(module for module in modules if module))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            records = {module: self.read(db, module) for module in unique}
+            token = self.active.set((db, records))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                for module in unique:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[module], ensure_ascii=False), module),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -54,17 +72,29 @@ class Store:
 
     def module_names(self):
         return sorted(SEED_ROWS)
-
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, records = active
+            if module in records:
+                return records[module]
+            # 同一事务内读其他模块，走同一连接拿到一致快照。
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def all_rows(self):
+        """Snapshot every module in one read transaction (used for claim scans)."""
+        with closing(self.connect()) as db:
+            return {
+                name: json.loads(encoded)
+                for name, encoded in db.execute(
+                    "SELECT name, records FROM modules ORDER BY name"
+                )
+            }
 
     def overview(self):
         with closing(self.connect()) as db:

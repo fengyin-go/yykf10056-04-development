@@ -18,6 +18,10 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
+  /** 办理类动作的输入项：经办人、凭证号、实际用量等由页面收集后随动作提交。 */
+  actionInputs?: Record<string, string[]>
+  /** 只读台账不提供登记入口。 */
+  readOnly?: boolean
   metrics: string[]
 }
 

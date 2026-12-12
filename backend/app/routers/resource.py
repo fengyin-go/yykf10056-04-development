@@ -94,5 +94,10 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    try:
+        entry, message = service.run_action(
+            entry_id, payload.action.strip(), payload.values)
+    except Exception as error:  # 领域校验统一回成 ok=false，避免把 500 抛给页面
+        detail = getattr(error, "message", None) or str(error)
+        return ActionResult(ok=False, message=detail)
     return ActionResult(ok=entry is not None, message=message, entry=entry)

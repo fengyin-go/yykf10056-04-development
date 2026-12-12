@@ -38,12 +38,35 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, string | number> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, values }),
   })
   return await response.json()
+}
+
+/** 读取按经办人归集的交接待办（作业入口只核对，不发资格）。 */
+export async function loadHandoverWork(
+  operator: string,
+  at?: string,
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams()
+  if (at) query.set('at', at)
+  const path = `/api/business/handover-work/${encodeURIComponent(operator)}?${query}`
+  const response = await request(path)
+  const payload = await response.json()
+  if (!response.ok) throw new Error(String(payload?.detail || '交接待办读取失败'))
+  return payload
+}
+
+/** 交接清单：每条施肥作业是否已被占用。 */
+export async function loadHandoverPending(handoverId: number): Promise<Record<string, unknown>> {
+  const response = await request(`/api/business/handover-pending/${handoverId}`)
+  const payload = await response.json()
+  if (!response.ok) throw new Error(String(payload?.detail || '交接清单读取失败'))
+  return payload
 }
 
 export async function downloadEntries(
@@ -85,6 +108,10 @@ export const CROSS_MODULE_MAP: Record<string, Array<{ label: string; endpoint: s
   seed: [
     { label: '种植计划关联', endpoint: 'seed-seaplan' },
   ],
+  handover: [
+    { label: '未完成项冻结', endpoint: 'handover-freeze' },
+    { label: '计划阻塞检查', endpoint: 'change-hold-plan' },
+  ],
   fertilize: [
     { label: '肥力质检建议', endpoint: 'fertilize-quality' },
   ],
@@ -105,10 +132,6 @@ export const CROSS_MODULE_MAP: Record<string, Array<{ label: string; endpoint: s
   ],
   progress: [
     { label: '全模块看板', endpoint: 'progress-dashboard' },
-  ],
-  handover: [
-    { label: '未完成项冻结', endpoint: 'handover-freeze' },
-    { label: '计划阻塞检查', endpoint: 'change-hold-plan' },
   ],
   seasonplan: [
     { label: '计划阻塞检查', endpoint: 'change-hold-plan' },

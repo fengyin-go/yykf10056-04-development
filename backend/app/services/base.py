@@ -64,11 +64,18 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+    def run_action(self, entry_id: int, action: str,
+                   values: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+        return self._run_action(entry_id, action, values or {})
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(self, entry_id: int, action: str,
+                    values: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+        # 需要跨模块原子写入的动作在子类里自行开启事务，默认动作只动本模块。
+        with store.edit(self.MODULE):
+            return self._run_default_action(entry_id, action, values or {})
+
+    def _run_default_action(self, entry_id: int, action: str,
+                            values: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"

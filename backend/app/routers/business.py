@@ -129,3 +129,49 @@ def handover_freeze():
     if not svc:
         raise HTTPException(500, "handover 服务未就绪")
     return svc.freeze_incomplete()
+
+
+@router.get("/handover-pending/{handover_id}")
+def handover_pending(handover_id: int):
+    """交接清单 → 哪些田块已被领走、哪些还能实际办理。"""
+    svc = SERVICES.get("handover")
+    if not svc:
+        raise HTTPException(500, "handover 服务未就绪")
+    try:
+        return svc.pending_work(handover_id)
+    except Exception as error:
+        raise HTTPException(404, getattr(error, "message", str(error)))
+
+
+@router.get("/handover-tokens/{handover_id}")
+def handover_tokens(handover_id: int):
+    """交接单 → 接班办理凭证台账。"""
+    svc = SERVICES.get("handover")
+    if not svc:
+        raise HTTPException(500, "handover 服务未就绪")
+    handover = SERVICES["handover"].get_entry(handover_id)
+    if handover is None:
+        raise HTTPException(404, f"交接单 {handover_id} 不存在")
+    return {"ok": True, "handover_id": handover_id, "items": svc.tokens_for(handover_id)}
+
+
+@router.get("/handover-work/{operator}")
+def handover_work(operator: str, at: str | None = Query(default=None)):
+    """作业入口 → 经办人名下还没落到实际办理的交接作业。"""
+    from app.services import handover_flow
+    try:
+        return handover_flow.pending_for_operator(operator, at)
+    except handover_flow.HandoverFlowError as error:
+        raise HTTPException(400, error.message)
+
+
+@router.get("/fertilize-actual/{fertilize_id}")
+def fertilize_actual(fertilize_id: int, operator: str | None = Query(default=None)):
+    """施肥办理结果：重进原办件时核对实际结果。"""
+    svc = SERVICES.get("fertilize")
+    if not svc:
+        raise HTTPException(500, "fertilize 服务未就绪")
+    result = svc.actual_result(fertilize_id, operator)
+    if not result.get("ok"):
+        raise HTTPException(404, result.get("message", "读取失败"))
+    return result

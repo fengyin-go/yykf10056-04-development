@@ -6,7 +6,7 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
-        <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
+        <button v-if="!meta.readOnly" class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
@@ -70,6 +70,60 @@
       </tbody>
     </table></div>
 
+    <div v-if="meta.readOnly" class="notice" data-testid="read-only-note">
+      该台账由现场动作自动记账，不能手工登记；请到“施肥记录”或“农技交接”办理。
+    </div>
+
+    <dialog v-if="pendingAction" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitAction">
+        <h3>{{ pendingAction.action }} · {{ pendingAction.row.id }}</h3>
+        <p class="page-desc">{{ actionHint(pendingAction.action) }}</p>
+        <label v-for="field in actionFields(pendingAction.action)" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="actionValues[field]" :data-testid="`action-input-${field}`" />
+        </label>
+        <p v-if="actionMessage" class="error-text" data-testid="action-message">{{ actionMessage }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="pendingAction = null">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="acting">
+            {{ acting ? '提交中…' : '确认提交' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <div v-if="showWorkPanel" class="work-panel" data-testid="handover-work">
+      <h3>作业入口核对</h3>
+      <p class="page-desc">
+        按经办人查交接单覆盖、但还没落到实际办理的作业；这里只核对在等哪笔交回或实用回执，不发执行资格。
+      </p>
+      <form class="filter-bar" @submit.prevent="fetchWork">
+        <label class="filter-item">
+          <span>经办人</span>
+          <input v-model="workOperator" data-testid="work-operator" placeholder="经办人姓名" />
+        </label>
+        <label class="filter-item">
+          <span>核对时刻</span>
+          <input v-model="workAt" data-testid="work-at" placeholder="2026-12-12 14:00:00" />
+        </label>
+        <button class="btn" data-testid="work-query" type="submit">核对待办</button>
+      </form>
+      <pre v-if="workResult" class="cross-result" data-testid="work-result">{{ formatJson(workResult) }}</pre>
+    </div>
+
+    <div v-if="showHandoverPending" class="work-panel" data-testid="handover-pending">
+      <h3>交接清单待办</h3>
+      <p class="page-desc">同一田块里已被别人领走的作业不能再办，没被办理的待办可以实际接手。</p>
+      <form class="filter-bar" @submit.prevent="fetchPending">
+        <label class="filter-item">
+          <span>交接单编号</span>
+          <input v-model="pendingHandoverId" data-testid="pending-handover" placeholder="交接单 id" />
+        </label>
+        <button class="btn" data-testid="pending-query" type="submit">读取待办</button>
+      </form>
+      <pre v-if="pendingResult" class="cross-result" data-testid="pending-result">{{ formatJson(pendingResult) }}</pre>
+    </div>
+
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
@@ -113,6 +167,8 @@ import {
   createEntry,
   downloadEntries,
   listEntries,
+  loadHandoverPending,
+  loadHandoverWork,
   moduleMeta,
   runAction as applyAction,
   CROSS_MODULE_MAP,
@@ -129,6 +185,10 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const pendingAction = ref<{ action: string; row: EntryRow } | null>(null)
+const actionValues = ref<Record<string, string>>({})
+const actionMessage = ref('')
+const acting = ref(false)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -181,12 +241,86 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const fields = meta.actionInputs?.[action] || []
+  if (!fields.length) {
+    await sendAction(action, row, {})
+    return
+  }
+  actionValues.value = Object.fromEntries(fields.map((field) => [field, '']))
+  actionMessage.value = ''
+  pendingAction.value = { action, row }
+}
+
+async function sendAction(action: string, row: EntryRow, values: Record<string, string>) {
+  acting.value = true
+  errorMessage.value = ''
+  actionMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
-    if (!result.ok) throw new Error(result.message)
+    const result = await applyAction(meta.key, Number(row.id), action, values)
+    if (!result.ok) {
+      actionMessage.value = result.message
+      throw new Error(result.message)
+    }
+    actionMessage.value = result.message
+    pendingAction.value = null
     await reload()
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+    actionMessage.value = error instanceof Error ? error.message : '操作失败'
+    errorMessage.value = actionMessage.value
+  } finally {
+    acting.value = false
+  }
+}
+
+async function submitAction() {
+  if (!pendingAction.value) return
+  const values = Object.fromEntries(
+    Object.entries(actionValues.value).filter(([, value]) => String(value).trim() !== ''),
+  )
+  await sendAction(pendingAction.value.action, pendingAction.value.row, values)
+}
+
+function actionFields(action: string): string[] {
+  return meta.actionInputs?.[action] || []
+}
+
+function actionHint(action: string): string {
+  if (action === '现场办理') return '写明实际经办人；如果是凭交接单接手，填上班办理凭证号，再提交领取现场办理。'
+  if (action === '交回待用料') return '只有握有该办理资格的人能交回；说明料袋去向，并确认没有实际使用。'
+  if (action === '实用回执') return '实际用量按公斤填写；已经确认过的结果会按原时间、原用量返回，不会被重提改写。'
+  if (action === '接班办理') return '交班人写明交接覆盖的田块编号和接班时刻，生成接班办理凭证。'
+  if (action === '作废接班人凭证') return '凭证作废后不能再用来办理，但台账保留失效原因供追溯。'
+  return '提交后由后端核对现场资格。'
+}
+
+// ---- 作业入口核对 / 交接清单 ----
+const showWorkPanel = computed(() => meta.key === 'handover' || meta.key === 'fertilize')
+const showHandoverPending = computed(() => meta.key === 'handover')
+const workOperator = ref('')
+const workAt = ref('')
+const workResult = ref<Record<string, unknown> | null>(null)
+const pendingHandoverId = ref('')
+const pendingResult = ref<Record<string, unknown> | null>(null)
+
+function formatJson(value: Record<string, unknown>): string {
+  return JSON.stringify(value, null, 2)
+}
+
+async function fetchWork() {
+  errorMessage.value = ''
+  try {
+    workResult.value = await loadHandoverWork(workOperator.value.trim(), workAt.value.trim() || undefined)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '交接待办读取失败'
+  }
+}
+
+async function fetchPending() {
+  errorMessage.value = ''
+  try {
+    pendingResult.value = await loadHandoverPending(Number(pendingHandoverId.value))
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '交接清单读取失败'
   }
 }
 

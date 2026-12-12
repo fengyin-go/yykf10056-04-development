@@ -29,3 +29,13 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 部分动作要带办理信息（经办人、实际用量、接班凭证等），由领域服务自行校验。
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class HandoverPendingResult(BaseModel):
+    ok: bool
+    handover_id: int | None = None
+    fields: list[str] = Field(default_factory=list)
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
